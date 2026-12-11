@@ -68,6 +68,14 @@ SSL_WARNING_DAYS = 15    # 剩余天数 <= 15 时预警
 SSL_CRITICAL_DAYS = 7    # 剩余天数 <= 7 时紧急告警
 SSL_ALERT_COOLDOWN = 14400  # SSL 告警冷却 4 小时（14400 秒）
 
+# 本地巡检离线兜底：云端每轮检查本地心跳，超过该小时数未更新则告警
+LOCAL_OFFLINE_HOURS = 24
+LOCAL_OFFLINE_ALERT_COOLDOWN = 24 * 3600  # 离线告警冷却，避免每轮重复轰炸
+CLOUD_ENDPOINT = 'https://station-cluster.app.workbuddy.host'
+CLOUD_PUBLISHABLE_KEY = 'wbpk_N1kwQFIUQnLwA12ux5WKDW_9zdJDPTZhfAXtOi8RXEYgbd7i57Y7IFU'
+CLOUD_REST = CLOUD_ENDPOINT + '/.cloud/database/rest/records'
+CLOUD_TIMEOUT = 30  # 云端读写超时（秒）
+
 # ==================== 配置区域结束 ====================
 
 # 状态文件路径（与脚本同目录）
@@ -294,6 +302,72 @@ def save_state(state):
         print("[状态] 保存失败: %s" % str(e))
 
 
+def check_local_heartbeat():
+    """云端兜底：检查本地巡检心跳，超时未更新则告警（本地监控可能已停止）"""
+    if not IS_CLOUD:
+        return
+    try:
+        url = CLOUD_REST + '?kind=eq.heartbeat&id=eq.heartbeat_local&select=data'
+        req = Request(url, headers={'x-wb-webapp-access-key': CLOUD_PUBLISHABLE_KEY})
+        resp = urlopen(req, timeout=CLOUD_TIMEOUT)
+        rows = json.loads(resp.read().decode('utf-8'))
+        if not rows:
+            print("[心跳] 云端未找到本地心跳记录（本地可能从未运行过）")
+            return
+        last = (rows[0].get('data') or {}).get('lastRunAt', '')
+        if not last:
+            return
+        last_dt = datetime.strptime(last, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+        age_hours = (datetime.now(timezone.utc) - last_dt).total_seconds() / 3600
+        if age_hours <= LOCAL_OFFLINE_HOURS:
+            print("[心跳] 本地监控正常（%.1f 小时前有巡检）" % age_hours)
+            return
+
+        # 本地已离线，检查告警冷却（避免云端每轮重复轰炸）
+        last_alert = 0
+        try:
+            url2 = CLOUD_REST + '?kind=eq.heartbeat&id=eq.heartbeat_alert_state&select=data'
+            req2 = Request(url2, headers={'x-wb-webapp-access-key': CLOUD_PUBLISHABLE_KEY})
+            resp2 = urlopen(req2, timeout=CLOUD_TIMEOUT)
+            rows2 = json.loads(resp2.read().decode('utf-8'))
+            if rows2:
+                last_alert = (rows2[0].get('data') or {}).get('lastAlertAt', 0) or 0
+        except Exception:
+            pass
+        now_ts = time.time()
+        if last_alert and (now_ts - last_alert) < LOCAL_OFFLINE_ALERT_COOLDOWN:
+            print("[心跳] 本地已离线 %.1f 小时，但处于告警冷却期，跳过" % age_hours)
+            return
+
+        now_utc = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        text = ("### 本地监控离线告警\n\n"
+                "**检测时间**: %s\n\n"
+                "本地巡检已 **%.1f 小时**未运行（最后心跳: %s）。\n\n"
+                "请检查：\n"
+                "- 本地电脑是否开机、是否登录\n"
+                "- 任务计划 `DomainMonitor5min` 是否正常\n"
+                "- 可运行 `restore_domain_monitor.bat` 一键恢复\n\n"
+                "> 域名监控 - 自动检测" % (now_utc, age_hours, last))
+        send_dingtalk("本地监控离线告警", text)
+        # 记录本次告警时间（冷却用）
+        row = {"id": "heartbeat_alert_state", "kind": "heartbeat",
+               "data": {"lastAlertAt": now_ts}}
+        try:
+            url3 = CLOUD_REST + '?on_conflict=id'
+            data3 = json.dumps([row], ensure_ascii=False).encode('utf-8')
+            req3 = Request(url3, data=data3, method='POST', headers={
+                'x-wb-webapp-access-key': CLOUD_PUBLISHABLE_KEY,
+                'Content-Type': 'application/json',
+                'Prefer': 'resolution=merge-duplicates,return=representation',
+            })
+            urlopen(req3, timeout=CLOUD_TIMEOUT)
+        except Exception as e:
+            print("[心跳] 记录告警时间失败: %s" % str(e))
+        print("[心跳] 本地监控已离线 %.1f 小时，已发送告警" % age_hours)
+    except Exception as e:
+        print("[心跳] 检查失败: %s" % str(e))
+
+
 def main():
     now = datetime.now(timezone(timedelta(hours=8)))  # 北京时间
     now_str = now.strftime("%Y-%m-%d %H:%M:%S")
@@ -437,6 +511,11 @@ def main():
         print("\n[结果] 所有域名及SSL证书状态正常，无需告警")
 
     save_state(state)
+
+    # 云端兜底：检查本地监控心跳，本地停了能及时发现
+    if IS_CLOUD:
+        check_local_heartbeat()
+
     print("")
     print("=" * 55)
     print("  监控完成")
