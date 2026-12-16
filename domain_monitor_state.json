@@ -17,7 +17,7 @@
     "is_ok": true,
     "last_alert": 1785305956.662259,
     "error": "",
-    "ssl_status": "warning",
+    "ssl_status": "ok",
     "ssl_last_alert": 1797323562.480048
   },
   "https://www.xihang.com.cn/": {
@@ -32,7 +32,7 @@
     "last_alert": 0,
     "error": "",
     "ssl_status": "warning",
-    "ssl_last_alert": 1797323562.480048
+    "ssl_last_alert": 1797393344.3372536
   },
   "https://www.amtc.edu.cn/": {
     "is_ok": true,
