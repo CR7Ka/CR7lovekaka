@@ -32,7 +32,7 @@
     "last_alert": 0,
     "error": "",
     "ssl_status": "critical",
-    "ssl_last_alert": 1797693290.4792666
+    "ssl_last_alert": 1797718401.9155617
   },
   "https://www.amtc.edu.cn/": {
     "is_ok": true,
